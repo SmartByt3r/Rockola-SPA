@@ -1,4 +1,5 @@
 import { useState, useRef, useMemo } from 'react';
+import { useNavigate } from 'react-router';
 import { useRockola } from '../hooks/useRockola';
 import { useToast } from '../hooks/useToast';
 import { useSongs } from '../hooks/useSongs';
@@ -8,6 +9,7 @@ import type { SongMetadata } from '../types';
 export default function CatalogPage() {
   const { enqueue, connectionState } = useRockola();
   const { showToast } = useToast();
+  const navigate = useNavigate();
   const { songs: allSongs } = useSongs();
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<'all' | 'A' | 'B' | 'empty'>('all');
@@ -52,6 +54,7 @@ export default function CatalogPage() {
     const label = song.title || `Disco ${String(song.disk).padStart(3, '0')}`;
     enqueue(song.disk);
     showToast(`"${label}" encolada`, String(song.disk).padStart(3, '0'));
+    navigate('/');
     setPulsing(song.disk);
     clearTimeout(pulseTimeoutRef.current);
     pulseTimeoutRef.current = setTimeout(() => setPulsing(null), 500);
@@ -94,13 +97,13 @@ export default function CatalogPage() {
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3">
         {songs.map((song) => (
           <button
             key={song.disk}
             onClick={() => canEnqueue && handleEnqueue(song)}
             disabled={!canEnqueue}
-            className={`bg-surface-card border border-jukebox-gold-dark/10 rounded-[var(--radius-jukebox)] p-3 text-left hover:border-jukebox-gold/30 active:scale-[0.97] transition-all group disabled:opacity-50 disabled:active:scale-100 ${pulsing === song.disk ? 'animate-enqueue-pulse' : ''}`}
+            className={`bg-surface-card border border-jukebox-gold-dark/10 rounded-[var(--radius-jukebox)] p-4 text-left hover:border-jukebox-gold/50 active:scale-[0.97] md:hover:-translate-y-0.5 md:hover:scale-[1.02] transition-all group disabled:opacity-50 disabled:active:scale-100 ${pulsing === song.disk ? 'animate-enqueue-pulse' : ''}`}
           >
             <div className="w-full mb-2">
               {song.coverUrl ? (

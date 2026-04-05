@@ -9,7 +9,7 @@ function walk(dir: string): string[] {
     const full = join(dir, name);
     if (statSync(full).isDirectory()) {
       entries.push(...walk(full));
-    } else if (!name.endsWith('.gz')) {
+    } else if (!name.endsWith('.gz') && !name.endsWith('.map')) {
       entries.push('/' + relative(DIST, full));
     }
   }
@@ -26,7 +26,6 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_URLS))
   );
-  self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {

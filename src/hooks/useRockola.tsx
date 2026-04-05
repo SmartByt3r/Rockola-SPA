@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import type { RockolaStatus, WsCommand, RockolaConfig } from '../types';
 import { DEFAULT_CONFIG } from '../types';
 import { useWebSocket, type ConnectionState } from '../hooks/useWebSocket';
+import { incrementPlayCount } from '../lib/playStats';
 
 const STORAGE_KEY = 'rockola-config';
 
@@ -52,7 +53,10 @@ export function RockolaProvider({ children }: { children: ReactNode }) {
 
   const enqueue = useCallback((disk: number) => {
     send({ cmd: 'enqueue', disk });
-  }, [send]);
+    if (connectionState === 'connected') {
+      incrementPlayCount(disk);
+    }
+  }, [send, connectionState]);
 
   const emergencyStop = useCallback(() => {
     send({ cmd: 'emergency_stop' });

@@ -11,7 +11,7 @@ export default function AdminPage() {
   const { user, loading: authLoading, signInWithGoogle, logout } = useAuth();
   const { songs: allSongs, saveSong, loading } = useSongs();
   const { showToast } = useToast();
-  const [providerKey, setProviderKey] = useState<'musicbrainz' | 'discogs' | 'itunes'>('musicbrainz');
+  const [providerKey, setProviderKey] = useState<'musicbrainz' | 'discogs' | 'itunes'>('itunes');
   const metadataProvider = useMemo(() => {
     if (providerKey === 'discogs') return getDiscogsProvider();
     if (providerKey === 'itunes') return getItunesProvider();
@@ -26,6 +26,7 @@ export default function AdminPage() {
   const [metaResults, setMetaResults] = useState<MetadataLookupResult[]>([]);
   const [metaLoading, setMetaLoading] = useState(false);
   const [metaError, setMetaError] = useState<string | null>(null);
+  const [editorTab, setEditorTab] = useState<'manual' | 'metadata'>('manual');
 
   const songs = useMemo(() => {
     return allSongs.filter((song) => {
@@ -46,6 +47,10 @@ export default function AdminPage() {
     setEditForm({ ...song });
     setSelectedDisk(disk);
     setFlipped(false);
+    setEditorTab('manual');
+    setMetaQuery(song.title || song.artist ? `${song.artist} ${song.title}`.trim() : String(disk).padStart(3, '0'));
+    setMetaResults([]);
+    setMetaError(null);
   };
 
   useEffect(() => {
@@ -98,16 +103,34 @@ export default function AdminPage() {
     }
   };
 
+  const applyMetadata = (base: SongMetadata, result: MetadataLookupResult): SongMetadata => ({
+    ...base,
+    title: result.title || base.title,
+    artist: result.artist || base.artist,
+    album: result.album ?? base.album,
+    year: result.year ?? base.year,
+    coverUrl: result.coverUrl ?? base.coverUrl,
+  });
+
   const handleApplyMetadata = (result: MetadataLookupResult) => {
     if (!editForm) return;
-    setEditForm({
-      ...editForm,
-      title: result.title || editForm.title,
-      artist: result.artist || editForm.artist,
-      album: result.album ?? editForm.album,
-      year: result.year ?? editForm.year,
-      coverUrl: result.coverUrl ?? editForm.coverUrl,
-    });
+    setEditForm(applyMetadata(editForm, result));
+    showToast('Metadata aplicada');
+  };
+
+  const handleApplyAndSaveMetadata = async (result: MetadataLookupResult) => {
+    if (!editForm || selectedDisk === null) return;
+    const nextSong = applyMetadata(editForm, result);
+    setSaving(true);
+    try {
+      await saveSong(nextSong);
+      showToast(`Disco ${String(selectedDisk).padStart(3, '0')} guardado`);
+      handleClose();
+    } catch {
+      showToast('Error al guardar');
+    } finally {
+      setSaving(false);
+    }
   };
 
   if (authLoading) {
@@ -155,41 +178,43 @@ export default function AdminPage() {
 
   return (
     <div className="flex flex-col px-4 pt-6 gap-4 pb-12">
-      <header className="flex items-center justify-between">
-        <div>
-          <h1 className="font-display text-2xl font-bold text-jukebox-gold-light text-glow">
-            Administrar
-          </h1>
-          <p className="text-text-muted text-sm mt-0.5">Editar metadata de canciones</p>
-        </div>
-        <div className="flex items-center gap-2">
-          {user.photoURL && (
-            <img
-              src={user.photoURL}
-              alt=""
-              className="w-7 h-7 rounded-full border border-jukebox-gold-dark/30"
-            />
-          )}
-          <button
-            onClick={logout}
-            className="text-xs text-text-muted hover:text-jukebox-cherry transition-colors"
-          >
-            Salir
-          </button>
-        </div>
-      </header>
+      <div className="sticky top-0 z-30 -mx-4 px-4 pt-1 pb-3 bg-surface-dark/95 backdrop-blur">
+        <header className="flex items-center justify-between">
+          <div>
+            <h1 className="font-display text-2xl font-bold text-jukebox-gold-light text-glow">
+              Administrar
+            </h1>
+            <p className="text-text-muted text-sm mt-0.5">Editar metadata de canciones</p>
+          </div>
+          <div className="flex items-center gap-2">
+            {user.photoURL && (
+              <img
+                src={user.photoURL}
+                alt=""
+                className="w-7 h-7 rounded-full border border-jukebox-gold-dark/30"
+              />
+            )}
+            <button
+              onClick={logout}
+              className="text-xs text-text-muted hover:text-jukebox-cherry transition-colors"
+            >
+              Salir
+            </button>
+          </div>
+        </header>
 
-      <div className="relative">
-        <input
-          type="text"
-          placeholder="Buscar por titulo, artista o numero..."
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          className="w-full bg-surface-card border border-jukebox-gold-dark/20 rounded-[var(--radius-button)] px-4 py-2.5 text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:border-jukebox-gold/50 focus:ring-1 focus:ring-jukebox-gold/30"
-        />
+        <div className="relative mt-3">
+          <input
+            type="text"
+            placeholder="Buscar por titulo, artista o numero..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="w-full bg-surface-card border border-jukebox-gold-dark/20 rounded-[var(--radius-button)] px-4 py-2.5 text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:border-jukebox-gold/50 focus:ring-1 focus:ring-jukebox-gold/30"
+          />
+        </div>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3">
         {songs.map((song) => {
           const isEmpty = !song.title;
           return (
@@ -198,10 +223,28 @@ export default function AdminPage() {
               onClick={() => handleOpen(song.disk)}
               className={`bg-surface-card border ${
                 isEmpty ? 'border-jukebox-gold-dark/10 opacity-70' : 'border-jukebox-gold-dark/30'
-              } rounded-[var(--radius-jukebox)] p-4 text-left hover:border-jukebox-gold/50 active:scale-[0.97] transition-all`}
+              } rounded-[var(--radius-jukebox)] p-4 text-left hover:border-jukebox-gold/50 active:scale-[0.97] md:hover:-translate-y-0.5 md:hover:scale-[1.02] transition-all group`}
             >
-              <div className="flex items-center justify-between mb-3">
-                <span className="text-xs font-mono bg-surface-elevated px-2 py-1 rounded text-text-accent">
+              <div className="w-full mb-2">
+                {song.coverUrl ? (
+                  <div className="w-full aspect-square rounded-[var(--radius-button)] overflow-hidden border border-jukebox-gold-dark/20 shadow-[0_0_18px_rgba(255,215,0,0.06)]">
+                    <img
+                      src={song.coverUrl}
+                      alt="Cover"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                ) : (
+                  <div className="w-full aspect-square rounded-[var(--radius-button)] bg-gradient-to-br from-surface-dark/70 to-surface-card/80 border border-jukebox-gold-dark/15 flex items-center justify-center">
+                    <span className="text-lg font-mono font-bold text-jukebox-gold/60">
+                      {String(song.disk).padStart(3, '0')}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 mb-1">
+                <span className="text-[10px] font-mono bg-surface-elevated px-1.5 py-0.5 rounded text-text-accent">
                   {String(song.disk).padStart(3, '0')}
                 </span>
                 <span className="text-[10px] text-text-muted">
@@ -209,34 +252,16 @@ export default function AdminPage() {
                 </span>
               </div>
 
-              <div className="flex flex-col items-center text-center gap-3">
-                {song.coverUrl ? (
-                  <img
-                    src={song.coverUrl}
-                    alt="Cover"
-                    className="w-12 h-12 rounded object-cover border border-jukebox-gold-dark/20"
-                  />
-                ) : (
-                  <div className="w-12 h-12 rounded-full bg-surface-elevated flex items-center justify-center border border-jukebox-gold-dark/10 text-sm font-bold text-jukebox-gold-dark/40 font-mono">
-                    {String(song.disk).padStart(3, '0')}
-                  </div>
-                )}
-
-                <div className="w-full">
-                  {isEmpty ? (
-                    <p className="text-sm text-text-muted italic">Vacío</p>
-                  ) : (
-                    <>
-                      <p className="text-sm text-text-primary font-bold line-clamp-2 leading-tight">
-                        {song.title}
-                      </p>
-                      <p className="text-xs text-text-secondary line-clamp-1 mt-1">
-                        {song.artist}
-                      </p>
-                    </>
-                  )}
-                </div>
-              </div>
+              {isEmpty ? (
+                <p className="text-sm text-text-muted italic">Vacío</p>
+              ) : (
+                <>
+                  <p className="text-sm text-text-primary truncate group-hover:text-jukebox-gold-light transition-colors">
+                    {song.title}
+                  </p>
+                  <p className="text-xs text-text-muted truncate">{song.artist}</p>
+                </>
+              )}
             </button>
           );
         })}
@@ -244,17 +269,17 @@ export default function AdminPage() {
 
       {selectedDisk !== null && selectedSong && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-6 animate-modal-backdrop"
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 animate-modal-backdrop"
           onClick={handleClose}
         >
           <div className="absolute inset-0 bg-black/70" />
 
           <div
-            className={`flip-card w-full max-w-sm h-[420px] relative z-10 animate-modal-card ${flipped ? 'flipped' : ''}`}
+            className={`flip-card w-[min(96vw,980px)] h-[min(88svh,820px)] relative z-10 animate-modal-card ${flipped ? 'flipped' : ''}`}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flip-card-inner rounded-[var(--radius-jukebox)] shadow-2xl">
-              <div className="flip-card-front bg-surface-card border border-jukebox-gold-dark/30 rounded-[var(--radius-jukebox)] p-6 flex flex-col glow-gold">
+              <div className="flip-card-front bg-surface-card border border-jukebox-gold-dark/30 rounded-[var(--radius-jukebox)] p-4 sm:p-6 flex flex-col glow-gold">
                 <div className="flex items-center justify-between mb-4">
                   <span className="text-sm font-mono bg-surface-elevated px-3 py-1.5 rounded text-text-accent font-bold">
                     {String(selectedSong.disk).padStart(3, '0')}
@@ -264,16 +289,16 @@ export default function AdminPage() {
                   </span>
                 </div>
 
-                <div className="flex-1 flex flex-col items-center justify-center text-center gap-4">
+                <div className="flex-1 flex flex-col items-center justify-center text-center gap-5">
                   {selectedSong.coverUrl ? (
                     <img
                       src={selectedSong.coverUrl}
                       alt="Cover"
-                      className="w-28 h-28 rounded-lg object-cover border-2 border-jukebox-gold-dark/30"
+                      className="w-36 h-36 sm:w-44 sm:h-44 rounded-lg object-cover border-2 border-jukebox-gold-dark/30"
                     />
                   ) : (
-                    <div className="w-28 h-28 rounded-full bg-surface-elevated flex items-center justify-center border-2 border-jukebox-gold-dark/20">
-                      <span className="text-4xl font-mono font-bold text-jukebox-gold-dark/40">
+                    <div className="w-36 h-36 sm:w-44 sm:h-44 rounded-full bg-surface-elevated flex items-center justify-center border-2 border-jukebox-gold-dark/20">
+                      <span className="text-5xl font-mono font-bold text-jukebox-gold-dark/40">
                         {String(selectedSong.disk).padStart(3, '0')}
                       </span>
                     </div>
@@ -299,7 +324,7 @@ export default function AdminPage() {
                 </div>
               </div>
 
-              <div className="flip-card-back bg-surface-panel border border-jukebox-gold-dark/40 rounded-[var(--radius-jukebox)] p-5 flex flex-col glow-gold">
+              <div className="flip-card-back bg-surface-panel border border-jukebox-gold-dark/40 rounded-[var(--radius-jukebox)] p-4 sm:p-6 flex flex-col glow-gold">
                 <div className="flex items-center justify-between mb-4 shrink-0">
                   <span className="text-base font-mono text-jukebox-gold font-bold">
                     Disco {String(selectedSong.disk).padStart(3, '0')}
@@ -311,104 +336,146 @@ export default function AdminPage() {
 
                 {editForm && (
                   <div className="flex-1 flex flex-col gap-2.5 overflow-y-auto">
-                    {(
-                      [
-                        { field: 'title' as const, placeholder: 'Titulo', type: 'text' },
-                        { field: 'artist' as const, placeholder: 'Artista', type: 'text' },
-                        { field: 'album' as const, placeholder: 'Album', type: 'text' },
-                        { field: 'year' as const, placeholder: 'Año', type: 'number' },
-                        { field: 'genre' as const, placeholder: 'Genero', type: 'text' },
-                        { field: 'coverUrl' as const, placeholder: 'URL Portada', type: 'text' },
-                      ] as const
-                    ).map(({ field, placeholder, type }) => (
-                      <input
-                        key={field}
-                        type={type}
-                        placeholder={placeholder}
-                        value={editForm[field] ?? ''}
-                        onChange={(e) =>
-                          handleChange(
-                            field,
-                            type === 'number' ? Number(e.target.value) : e.target.value
-                          )
-                        }
-                        className="w-full bg-surface-dark/50 border border-jukebox-gold-dark/20 rounded-[var(--radius-button)] px-3 py-2 text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:border-jukebox-gold/50 focus:ring-1 focus:ring-jukebox-gold/30"
-                      />
-                    ))}
-
-                    <div className="mt-3 p-3 bg-surface-dark/40 border border-jukebox-gold-dark/20 rounded-[var(--radius-jukebox)] space-y-3">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <div className="flex gap-2">
-                          {(
-                            [
-                              { key: 'musicbrainz', label: 'MusicBrainz' },
-                              { key: 'discogs', label: 'Discogs' },
-                              { key: 'itunes', label: 'iTunes' },
-                            ] as const
-                          ).map((opt) => (
-                            <button
-                              key={opt.key}
-                              onClick={() => setProviderKey(opt.key)}
-                              className={`px-3 py-1.5 text-xs font-semibold rounded-[var(--radius-pill)] border transition-colors ${
-                                providerKey === opt.key
-                                  ? 'bg-jukebox-gold text-surface-dark border-jukebox-gold'
-                                  : 'bg-transparent text-text-muted border-jukebox-gold-dark/30 hover:text-text-primary'
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          ))}
-                        </div>
-                        <input
-                          type="text"
-                          value={metaQuery}
-                          onChange={(e) => setMetaQuery(e.target.value)}
-                          placeholder="Buscar metadata (artista y/o titulo)"
-                          className="flex-1 min-w-[160px] bg-surface-dark/60 border border-jukebox-gold-dark/30 rounded-[var(--radius-button)] px-3 py-2 text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:border-jukebox-gold/50 focus:ring-1 focus:ring-jukebox-gold/30"
-                        />
-                        <button
-                          onClick={handleMetadataSearch}
-                          disabled={metaLoading}
-                          className="px-3 py-2 text-sm font-medium rounded-[var(--radius-button)] border border-jukebox-gold-dark/40 bg-surface-card hover:border-jukebox-gold/50 active:scale-95 transition-all disabled:opacity-60"
-                        >
-                          {metaLoading ? 'Buscando...' : 'Buscar'}
-                        </button>
-                      </div>
-                      {metaError && <p className="text-xs text-jukebox-cherry">{metaError}</p>}
-                      {metaResults.length > 0 && (
-                        <div className="max-h-40 overflow-y-auto space-y-2">
-                          {metaResults.map((result, idx) => (
-                            <button
-                              key={`${result.title}-${idx}`}
-                              onClick={() => handleApplyMetadata(result)}
-                              className="w-full text-left p-3 bg-surface-card/50 border border-jukebox-gold-dark/20 rounded-[var(--radius-button)] hover:border-jukebox-gold/50 transition-colors"
-                            >
-                              <div className="flex items-center gap-3">
-                                {result.coverUrl ? (
-                                  <img
-                                    src={result.coverUrl}
-                                    alt="cover"
-                                    className="w-10 h-10 rounded object-cover border border-jukebox-gold-dark/30"
-                                  />
-                                ) : (
-                                  <div className="w-10 h-10 rounded bg-surface-dark/60 border border-jukebox-gold-dark/20" />
-                                )}
-                                <div className="min-w-0 flex-1">
-                                  <p className="text-sm font-semibold text-text-primary truncate">{result.title}</p>
-                                  <p className="text-xs text-text-muted truncate">{result.artist}</p>
-                                  {(result.album || result.year) && (
-                                    <p className="text-[11px] text-text-secondary truncate">
-                                      {result.album || '—'} {result.year ? `(${result.year})` : ''}
-                                    </p>
-                                  )}
-                                </div>
-                                <span className="text-[11px] text-jukebox-gold font-semibold">Aplicar</span>
-                              </div>
-                            </button>
-                          ))}
-                        </div>
-                      )}
+                    <div className="flex gap-2 mb-1">
+                      <button
+                        onClick={() => setEditorTab('manual')}
+                        className={`px-3 py-1.5 text-xs font-semibold rounded-[var(--radius-pill)] border transition-colors ${
+                          editorTab === 'manual'
+                            ? 'bg-jukebox-gold text-surface-dark border-jukebox-gold'
+                            : 'bg-transparent text-text-muted border-jukebox-gold-dark/30 hover:text-text-primary'
+                        }`}
+                      >
+                        Manual
+                      </button>
+                      <button
+                        onClick={() => setEditorTab('metadata')}
+                        className={`px-3 py-1.5 text-xs font-semibold rounded-[var(--radius-pill)] border transition-colors ${
+                          editorTab === 'metadata'
+                            ? 'bg-jukebox-gold text-surface-dark border-jukebox-gold'
+                            : 'bg-transparent text-text-muted border-jukebox-gold-dark/30 hover:text-text-primary'
+                        }`}
+                      >
+                        Metadata
+                      </button>
                     </div>
+
+                    {editorTab === 'manual' && (
+                      <>
+                        {(
+                          [
+                            { field: 'title' as const, placeholder: 'Titulo', type: 'text' },
+                            { field: 'artist' as const, placeholder: 'Artista', type: 'text' },
+                            { field: 'album' as const, placeholder: 'Album', type: 'text' },
+                            { field: 'year' as const, placeholder: 'Año', type: 'number' },
+                            { field: 'genre' as const, placeholder: 'Genero', type: 'text' },
+                            { field: 'coverUrl' as const, placeholder: 'URL Portada', type: 'text' },
+                          ] as const
+                        ).map(({ field, placeholder, type }) => (
+                          <input
+                            key={field}
+                            type={type}
+                            placeholder={placeholder}
+                            value={editForm[field] ?? ''}
+                            onChange={(e) =>
+                              handleChange(
+                                field,
+                                type === 'number' ? Number(e.target.value) : e.target.value
+                              )
+                            }
+                            className="w-full bg-surface-dark/50 border border-jukebox-gold-dark/20 rounded-[var(--radius-button)] px-3 py-2 text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:border-jukebox-gold/50 focus:ring-1 focus:ring-jukebox-gold/30"
+                          />
+                        ))}
+                      </>
+                    )}
+
+                    {editorTab === 'metadata' && (
+                      <div className="p-3 bg-surface-dark/40 border border-jukebox-gold-dark/20 rounded-[var(--radius-jukebox)] space-y-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="flex gap-2">
+                            {(
+                              [
+                                { key: 'itunes', label: 'iTunes' },
+                                { key: 'musicbrainz', label: 'MusicBrainz' },
+                                { key: 'discogs', label: 'Discogs' },
+                              ] as const
+                            ).map((opt) => (
+                              <button
+                                key={opt.key}
+                                onClick={() => setProviderKey(opt.key)}
+                                className={`px-3 py-1.5 text-xs font-semibold rounded-[var(--radius-pill)] border transition-colors ${
+                                  providerKey === opt.key
+                                    ? 'bg-jukebox-gold text-surface-dark border-jukebox-gold'
+                                    : 'bg-transparent text-text-muted border-jukebox-gold-dark/30 hover:text-text-primary'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                          <input
+                            type="text"
+                            value={metaQuery}
+                            onChange={(e) => setMetaQuery(e.target.value)}
+                            placeholder="Buscar metadata (artista y/o titulo)"
+                            className="flex-1 min-w-[160px] bg-surface-dark/60 border border-jukebox-gold-dark/30 rounded-[var(--radius-button)] px-3 py-2 text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:border-jukebox-gold/50 focus:ring-1 focus:ring-jukebox-gold/30"
+                          />
+                          <button
+                            onClick={handleMetadataSearch}
+                            disabled={metaLoading}
+                            className="px-3 py-2 text-sm font-medium rounded-[var(--radius-button)] border border-jukebox-gold-dark/40 bg-surface-card hover:border-jukebox-gold/50 active:scale-95 transition-all disabled:opacity-60"
+                          >
+                            {metaLoading ? 'Buscando...' : 'Buscar'}
+                          </button>
+                        </div>
+                        {metaError && <p className="text-xs text-jukebox-cherry">{metaError}</p>}
+                        {metaResults.length > 0 && (
+                          <div className="max-h-[48svh] overflow-y-auto grid grid-cols-1 lg:grid-cols-2 gap-2">
+                            {metaResults.map((result, idx) => (
+                              <div
+                                key={`${result.title}-${idx}`}
+                                className="w-full text-left p-3 bg-surface-card/50 border border-jukebox-gold-dark/20 rounded-[var(--radius-button)] min-h-[112px]"
+                              >
+                                <div className="flex items-center gap-3">
+                                  {result.coverUrl ? (
+                                    <img
+                                      src={result.coverUrl}
+                                      alt="cover"
+                                      className="w-10 h-10 rounded object-cover border border-jukebox-gold-dark/30"
+                                    />
+                                  ) : (
+                                    <div className="w-10 h-10 rounded bg-surface-dark/60 border border-jukebox-gold-dark/20" />
+                                  )}
+                                  <div className="min-w-0 flex-1">
+                                    <p className="text-sm font-semibold text-text-primary truncate">{result.title}</p>
+                                    <p className="text-xs text-text-muted truncate">{result.artist}</p>
+                                    {(result.album || result.year) && (
+                                      <p className="text-[11px] text-text-secondary truncate">
+                                        {result.album || '—'} {result.year ? `(${result.year})` : ''}
+                                      </p>
+                                    )}
+                                  </div>
+                                </div>
+                                <div className="mt-2 flex gap-2 justify-end">
+                                  <button
+                                    onClick={() => handleApplyMetadata(result)}
+                                    className="px-2.5 py-1 text-xs rounded-[var(--radius-button)] border border-jukebox-gold-dark/30 text-text-secondary hover:text-text-primary"
+                                  >
+                                    Solo aplicar
+                                  </button>
+                                  <button
+                                    onClick={() => handleApplyAndSaveMetadata(result)}
+                                    disabled={saving}
+                                    className="px-2.5 py-1 text-xs rounded-[var(--radius-button)] gold-gradient text-surface-dark font-semibold disabled:opacity-60"
+                                  >
+                                    Usar y guardar
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -417,15 +484,17 @@ export default function AdminPage() {
                     onClick={handleClose}
                     className="flex-1 bg-surface-card border border-jukebox-gold-dark/20 text-text-secondary text-sm font-medium py-2.5 rounded-[var(--radius-button)] hover:text-text-primary active:scale-95 transition-all"
                   >
-                    Cancelar
+                    {editorTab === 'metadata' ? 'Cerrar' : 'Cancelar'}
                   </button>
-                  <button
-                    onClick={handleSave}
-                    disabled={saving}
-                    className="flex-1 gold-gradient text-surface-dark text-sm font-bold py-2.5 rounded-[var(--radius-button)] active:scale-95 transition-transform disabled:opacity-50"
-                  >
-                    {saving ? 'Guardando...' : 'Guardar'}
-                  </button>
+                  {editorTab === 'manual' && (
+                    <button
+                      onClick={handleSave}
+                      disabled={saving}
+                      className="flex-1 gold-gradient text-surface-dark text-sm font-bold py-2.5 rounded-[var(--radius-button)] active:scale-95 transition-transform disabled:opacity-50"
+                    >
+                      {saving ? 'Guardando...' : 'Guardar'}
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
