@@ -1,0 +1,16 @@
+{
+  "name": "Rockola Retro",
+  "short_name": "Rockola",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b0a0f",
+  "theme_color": "#0b0a0f",
+  "description": "Controla la rockola retro, encola canciones y gestiona metadata.",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
