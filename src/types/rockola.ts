@@ -88,5 +88,5 @@ export interface RockolaConfig {
 }
 
 export const DEFAULT_CONFIG: RockolaConfig = {
-  esp32Url: 'ws://rockola.local/ws',
+  esp32Url: '/ws',
 };

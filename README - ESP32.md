@@ -19,6 +19,7 @@ Firmware completo para controlar una rockola electromecánica usando un ESP32 co
 - **WebSocket** — Servidor en `/ws` para encolar canciones y recibir estado en tiempo real
 - **Interlocks de seguridad** — Motor magazine bloqueado si freno no esta suelto; parada de emergencia
 - **Codigos de error** — Errores especificos por timeout, con reporte via WebSocket y display
+- **Configuracion de tiempos** — Todos los timeouts y parametros temporales son ajustables en tiempo real via HTTP/WebSocket, con persistencia en NVS
 
 ---
 
@@ -95,7 +96,7 @@ Definidas en `platformio.ini`:
 | U8g2 | >= 2.35.30 | Driver para display OLED SSD1306 |
 | ArduinoJson | >= 7.4.1 | Serializacion/deserializacion JSON |
 
-Librerias del framework (incluidas automaticamente): WiFi, Wire, ESPmDNS, DNSServer, Preferences.
+Librerias del framework (incluidas automaticamente): WiFi, Wire, ESPmDNS, DNSServer, Preferences, LittleFS.
 
 ---
 
@@ -105,6 +106,8 @@ Librerias del framework (incluidas automaticamente): WiFi, Wire, ESPmDNS, DNSSer
 Rockola/
 ├── platformio.ini              Configuracion de PlatformIO
 ├── README.md                   Este archivo
+├── data/                       Archivos de la SPA (servidos desde LittleFS)
+│   └── index.html              Pagina principal (placeholder o SPA real)
 ├── include/
 │   ├── pins_config.h           Configuracion centralizada de pines y direcciones
 │   ├── WifiManager.h           Gestion de credenciales WiFi (NVS)
@@ -120,6 +123,7 @@ Rockola/
 │   ├── EndStops.h              Lectura de fines de carrera
 │   ├── PlaybackFSM.h           Maquina de estados de reproduccion
 │   ├── TaskManager.h           Creacion de tareas FreeRTOS multi-core
+│   ├── RockolaConfig.h         Configuracion de tiempos parametrizable (NVS)
 │   ├── portal_html.h           HTML del portal cautivo
 │   └── station_html.h          HTML del modo estacion
 └── src/
@@ -137,6 +141,7 @@ Rockola/
     ├── EndStops.cpp
     ├── PlaybackFSM.cpp
     ├── TaskManager.cpp
+    ├── RockolaConfig.cpp
     └── WifiManager.cpp
 ```
 
@@ -189,6 +194,16 @@ pio run --target upload
 3. Abre `http://rockola.local/update` en el navegador
 4. Selecciona el archivo `firmware.bin` y sube
 
+### Cargar SPA (filesystem)
+
+La interfaz web SPA se sirve desde LittleFS. Para actualizarla:
+
+1. Coloca los archivos de tu SPA (build/dist) en la carpeta `data/`
+2. Genera la imagen: `pio run --target buildfs`
+3. Sube al ESP32 por USB: `pio run --target uploadfs`
+
+El servidor soporta gzip automatico: si existe `archivo.gz`, ESPAsyncWebServer lo sirve comprimido. Para SPAs con client-side routing, cualquier ruta desconocida devuelve `index.html`.
+
 ---
 
 ## Configuracion WiFi
@@ -219,11 +234,153 @@ Una vez conectado a tu red:
 
 | Ruta | Metodo | Descripcion |
 |---|---|---|
-| `/` | GET | Pagina principal (modo estacion) |
+| `/` | GET | SPA principal (servida desde LittleFS) |
 | `/update` | GET | Interfaz de ElegantOTA para cargar firmware |
 | `/status` | GET | Estado del sistema en JSON |
-| `/reset-wifi` | GET | Borra credenciales WiFi y reinicia |
+| `/reset-wifi` | GET | Borra credenciales WiFi y reinicia (devuelve JSON) |
+| `/scan/start` | GET | Inicia escaneo asincrono de redes WiFi |
+| `/scan/results` | GET | Resultados del escaneo WiFi (polling hasta `ready: true`) |
+| `/connect` | POST | Conectar a una red WiFi (body: `ssid` + `pass` URL-encoded) |
+| `/config` | GET | Configuracion actual de tiempos en JSON |
+| `/config` | POST | Modificar parametros de tiempo (body: JSON con pares clave/valor) |
+| `/config/reset` | POST | Restaurar todos los tiempos a valores de fabrica |
 | `/ws` | WebSocket | Comunicacion en tiempo real |
+
+### Detalle de endpoints
+
+#### GET `/status`
+
+Devuelve el estado actual del dispositivo.
+
+```json
+{
+  "connected": true,
+  "ssid": "MiRedWiFi",
+  "ip": "192.168.1.42",
+  "rssi": -55,
+  "uptime": 3600,
+  "freeHeap": 245000
+}
+```
+
+| Campo | Tipo | Descripcion |
+|---|---|---|
+| `connected` | boolean | Siempre `true` en modo estacion |
+| `ssid` | string | Nombre de la red WiFi conectada |
+| `ip` | string | Direccion IP asignada |
+| `rssi` | number | Intensidad de senal en dBm (ej: -55) |
+| `uptime` | number | Segundos desde el arranque del ESP32 |
+| `freeHeap` | number | Memoria heap libre en bytes |
+
+#### GET `/reset-wifi`
+
+Borra las credenciales WiFi guardadas en NVS y reinicia el ESP32 en modo portal cautivo.
+
+```json
+{"ok": true}
+```
+
+#### GET `/scan/start`
+
+Inicia un escaneo asincrono de redes WiFi. El escaneo tarda unos segundos; consultar `/scan/results` para obtener los resultados.
+
+```json
+{"ok": true}
+```
+
+#### GET `/scan/results`
+
+Devuelve los resultados del escaneo WiFi. Si el escaneo aun no termina, `ready` es `false` — reintentar cada 1 segundo.
+
+```json
+{
+  "ready": true,
+  "networks": [
+    { "ssid": "MiRedWiFi", "rssi": -45, "open": false },
+    { "ssid": "Vecino", "rssi": -72, "open": true }
+  ]
+}
+```
+
+| Campo | Tipo | Descripcion |
+|---|---|---|
+| `ready` | boolean | `true` si el escaneo termino |
+| `networks` | array | Lista de redes encontradas (solo si `ready`) |
+| `networks[].ssid` | string | Nombre de la red |
+| `networks[].rssi` | number | Intensidad de senal en dBm (mayor = mejor) |
+| `networks[].open` | boolean | `true` si la red no tiene contrasena |
+
+Las redes se devuelven ordenadas por intensidad de senal (la mas fuerte primero), sin duplicados.
+
+#### POST `/connect`
+
+Guarda las credenciales de la red WiFi seleccionada y reinicia el ESP32. El dispositivo se conectara a la nueva red al arrancar.
+
+**Content-Type**: `application/x-www-form-urlencoded`
+
+| Parametro | Requerido | Descripcion |
+|---|---|---|
+| `ssid` | Si | Nombre de la red WiFi |
+| `pass` | No | Contrasena (omitir para redes abiertas) |
+
+**Respuesta exitosa:**
+```json
+{"ok": true}
+```
+
+**Error (falta SSID):**
+```json
+{"ok": false, "error": "Falta SSID"}
+```
+
+#### GET `/config`
+
+Devuelve la configuracion actual de todos los parametros de tiempo. Los valores se cargan desde NVS al arrancar y se pueden modificar en tiempo real.
+
+```json
+{
+  "brakeSettleMs": 200,
+  "seekTimeoutMs": 30000,
+  "armTimeoutMs": 10000,
+  "playTimeoutMs": 180000,
+  "homingTimeoutMs": 10000,
+  "freePlayIdleMs": 60000,
+  "freePlaySongMs": 30000,
+  "freePlayRestMs": 300000,
+  "freePlayBurstSize": 5,
+  "seekStableTicks": 10,
+  "feedbackDurationMs": 1200,
+  "inputTimeoutMs": 5000,
+  "debounceMs": 40
+}
+```
+
+Ver la seccion [Configuracion de tiempos](#configuracion-de-tiempos) para la descripcion de cada parametro.
+
+#### POST `/config`
+
+Modifica uno o mas parametros de tiempo. Solo se envian los parametros que se quieren cambiar; los demas conservan su valor actual. Los cambios se persisten en NVS inmediatamente.
+
+**Content-Type**: `application/json`
+
+**Body**: Objeto JSON con los parametros a modificar.
+
+```json
+{
+  "brakeSettleMs": 300,
+  "freePlayBurstSize": 3
+}
+```
+
+**Respuesta**: La configuracion completa actualizada (mismo formato que `GET /config`).
+
+Las claves no reconocidas se ignoran silenciosamente. Los valores deben ser numeros enteros positivos.
+
+#### POST `/config/reset`
+
+Restaura todos los parametros de tiempo a sus valores de fabrica y persiste en NVS.
+
+**Respuesta**: La configuracion completa con los valores por defecto (mismo formato que `GET /config`).
 
 ---
 
@@ -314,6 +471,70 @@ Entra o sale del modo de carga de discos. Solo funciona desde IDLE o ERROR. Al e
 - Solo funciona en modo carga (LOAD_IDLE)
 - El magazine se mueve a la posicion indicada y frena automaticamente
 - Error si target fuera de rango: `{"error": "target out of range (0-99)"}`
+
+#### Obtener configuracion de tiempos
+
+```json
+{"cmd": "get_config"}
+```
+
+Responde con la configuracion completa de todos los parametros de tiempo:
+
+```json
+{
+  "config": {
+    "brakeSettleMs": 200,
+    "seekTimeoutMs": 30000,
+    "armTimeoutMs": 10000,
+    "playTimeoutMs": 180000,
+    "homingTimeoutMs": 10000,
+    "freePlayIdleMs": 60000,
+    "freePlaySongMs": 30000,
+    "freePlayRestMs": 300000,
+    "freePlayBurstSize": 5,
+    "seekStableTicks": 10,
+    "feedbackDurationMs": 1200,
+    "inputTimeoutMs": 5000,
+    "debounceMs": 40
+  }
+}
+```
+
+| Campo | Tipo | Default | Descripcion |
+|---|---|---|---|
+| `brakeSettleMs` | number | 200 | Tiempo de estabilizacion del freno al soltar/aplicar (ms) |
+| `seekTimeoutMs` | number | 30000 | Timeout de busqueda del disco en el magazine (ms) |
+| `armTimeoutMs` | number | 10000 | Timeout para bajar/subir el brazo (ms) |
+| `playTimeoutMs` | number | 180000 | Timeout maximo de reproduccion por cancion (ms) |
+| `homingTimeoutMs` | number | 10000 | Timeout del brazo regresando a reposo (ms) |
+| `freePlayIdleMs` | number | 60000 | Tiempo de inactividad antes de activar FREE PLAY (ms) |
+| `freePlaySongMs` | number | 30000 | Duracion maxima por cancion en FREE PLAY (ms) |
+| `freePlayRestMs` | number | 300000 | Descanso entre rafagas de FREE PLAY (ms) |
+| `freePlayBurstSize` | number | 5 | Canciones por rafaga en FREE PLAY |
+| `seekStableTicks` | number | 10 | Lecturas consecutivas estables del encoder para confirmar posicion |
+| `feedbackDurationMs` | number | 1200 | Duracion del feedback visual (OK/No valido) en el display (ms) |
+| `inputTimeoutMs` | number | 5000 | Timeout de entrada de digitos en el teclado (ms) |
+| `debounceMs` | number | 40 | Tiempo de debounce del teclado fisico (ms) |
+
+#### Modificar un parametro de tiempo
+
+```json
+{"cmd": "set_config", "key": "brakeSettleMs", "value": 300}
+```
+
+- `key`: Nombre del parametro (ver tabla en [Configuracion de tiempos](#configuracion-de-tiempos))
+- `value`: Nuevo valor numerico entero positivo
+- El cambio se aplica inmediatamente y se persiste en NVS
+- Responde con la configuracion completa actualizada (mismo formato que `get_config`)
+- Error si clave no reconocida: `{"error": "unknown config key"}`
+
+#### Restaurar tiempos de fabrica
+
+```json
+{"cmd": "reset_config"}
+```
+
+Restaura todos los parametros a sus valores de fabrica y persiste en NVS. Responde con la configuracion completa restaurada (mismo formato que `get_config`).
 
 ### Broadcast de estado (ESP32 → clientes)
 
@@ -458,57 +679,58 @@ wscat -c ws://rockola.local/ws
 
 La reproduccion sigue un ciclo mecanico completo controlado por la FSM:
 
-```
-              ┌─ Boot ─┐
-              │         v
-              │     [HOMING]
-              │         │ (ARM_HOME endstop = LOW)
-              │         v
-              │ ┌──────────────────────────────────────┐
-              │ │                                      │
-              │ v                                      │
-              │  [IDLE]                                │
-              │     │ (hay cancion en cola              │
-              │     │  O 1 min sin actividad            │
-              │     │  → FREE PLAY aleatorio)           │
-              │     v                                  │
-              │  [RELEASING_BRAKE]                     │
-              │     │ (200ms settling)                  │
-              │     v                                  │
-              │  [SEEKING]                             │
-              │     │ (encoder == disco objetivo % 100) │
-              │     v                                  │
-              │  [BRAKING]                             │
-              │     │ (200ms settling)                  │
-              │     v                                  │
-              │  [LOWERING_ARM]                        │
-              │     │ (DISC_POS endstop = LOW)          │
-              │     v                                  │
-              │  [PLAYING]                             │
-              │     │ (CANCEL endstop = LOW             │
-              │     │  O timeout de 3 min)              │
-              │     v                                  │
-              │  [RAISING_ARM]                         │
-              │     │ (ARM_HOME endstop = LOW)          │
-              │     └──────────────────────────────────┘
-              │
-              │  * En FREE PLAY, si el usuario encola una cancion,
-              │    la reproduccion actual se interrumpe inmediatamente.
-              │
-              └── Cualquier timeout → [ERROR] (con codigo especifico)
-                  Nueva cancion en cola → [ERROR] se recupera → [IDLE]
+```mermaid
+stateDiagram-v2
+    [*] --> HOMING : Boot
+
+    HOMING --> IDLE : ARM_HOME = LOW
+    HOMING --> ERROR : Timeout 10s
+
+    IDLE --> RELEASING_BRAKE : Cancion en cola\no 1 min idle → FREE PLAY
+    IDLE --> LOAD_HOMING : Codigo 999 / WS load_mode
+    IDLE --> ERROR : emergency_stop
+
+    RELEASING_BRAKE --> SEEKING : 200ms settling
+    SEEKING --> BRAKING : encoder == disco objetivo
+    SEEKING --> ERROR : Timeout 30s
+
+    BRAKING --> LOWERING_ARM : 200ms settling
+    LOWERING_ARM --> PLAYING : DISC_POS = LOW
+    LOWERING_ARM --> ERROR : Timeout 10s
+
+    PLAYING --> RAISING_ARM : CANCEL = LOW\no timeout 3 min / 30s FREE PLAY
+    PLAYING --> RAISING_ARM : skip / stop / interrupcion por cola
+
+    RAISING_ARM --> IDLE : ARM_HOME = LOW
+    RAISING_ARM --> ERROR : Timeout 10s
+
+    ERROR --> IDLE : Nueva cancion en cola
+    ERROR --> LOAD_HOMING : Codigo 999 / WS load_mode
+
+    note right of IDLE : FREE PLAY arranca tras 1 min inactivo.\nLa cola del usuario siempre tiene prioridad.
+    note right of ERROR : Todos los actuadores apagados.\nCodigo de error especifico.
 ```
 
 ### Modo CARGA (loading)
 
-```
-  [IDLE/ERROR] ──(999 o WS load_mode)──> [LOAD_HOMING]
-    LOAD_HOMING ──(ARM_HOME = LOW)──> [LOAD_IDLE] (freno aplicado)
-    LOAD_IDLE ──(posicion objetivo recibida)──> [LOAD_RELEASING_BRAKE] (suelta freno)
-      LOAD_RELEASING_BRAKE ──(200ms settling)──> [LOAD_SEEKING]
-      LOAD_SEEKING ──(encoder == objetivo, estable)──> [LOAD_BRAKING] (aplica freno)
-      LOAD_BRAKING ──(200ms settling)──> [LOAD_IDLE] (freno aplicado)
-    LOAD_IDLE ──(Reset o WS load_mode)──> [IDLE] (freno aplicado)
+```mermaid
+stateDiagram-v2
+    [*] --> LOAD_HOMING : Desde IDLE/ERROR\n(999 o WS load_mode)
+
+    LOAD_HOMING --> LOAD_IDLE : ARM_HOME = LOW
+    LOAD_HOMING --> ERROR : Timeout 10s
+
+    LOAD_IDLE --> LOAD_RELEASING_BRAKE : Posicion objetivo recibida\n(2 digitos o WS target)
+    LOAD_IDLE --> IDLE : Reset / WS load_mode\n(freno aplicado)
+
+    LOAD_RELEASING_BRAKE --> LOAD_SEEKING : 200ms settling
+
+    LOAD_SEEKING --> LOAD_BRAKING : encoder == objetivo (estable)
+    LOAD_SEEKING --> ERROR : Timeout 30s
+
+    LOAD_BRAKING --> LOAD_IDLE : 200ms settling\n(freno aplicado)
+
+    note right of LOAD_IDLE : Freno siempre aplicado (solenoide OFF).\nEspera comando de avance.
 ```
 
 > **Nota**: El solenoide de freno solo se energiza por el tiempo minimo necesario para cada movimiento.
@@ -521,7 +743,9 @@ La reproduccion sigue un ciclo mecanico completo controlado por la FSM:
 
 ### Estados
 
-| Estado | Descripcion | Timeout |
+> **Nota**: Todos los timeouts son configurables en tiempo real. Los valores mostrados son los defaults. Ver [Configuracion de tiempos](#configuracion-de-tiempos).
+
+| Estado | Descripcion | Timeout (default) |
 |---|---|---|
 | HOMING | Brazo regresando a posicion de reposo al encender. | 10s |
 | IDLE | Esperando canciones en la cola. Freno aplicado. Tras 1 min sin actividad, entra en FREE PLAY. | 60s → FREE PLAY |
@@ -558,16 +782,12 @@ El display OLED SSD1306 (128x64) opera con su propia FSM de pantalla completa. S
 
 ### Estados del Display
 
-```
-  [SHOWING_DISK] ──(tecla presionada)──> [INPUTTING]
-       ^                                      │
-       │                              (3 digitos validos)
-       │                                      │
-       └──(1.2s)── [FEEDBACK] <───────────────┘
-       │                  ^
-       │                  │
-       └──(timeout)───────┘   (3 digitos invalidos)
-       └──(reset)─── [SHOWING_DISK]
+```mermaid
+stateDiagram-v2
+    SHOWING_DISK --> INPUTTING : Tecla presionada
+    INPUTTING --> FEEDBACK : 3 digitos ingresados\n(validos o invalidos)
+    INPUTTING --> SHOWING_DISK : Timeout / Reset
+    FEEDBACK --> SHOWING_DISK : 1.2 segundos
 ```
 
 | Estado | Contenido | Duracion |
@@ -631,12 +851,74 @@ Cuando no hay canciones en la cola y nadie interactua con la rockola durante **1
 
 ---
 
+## Configuracion de tiempos
+
+Todos los timeouts y parametros temporales de la rockola son configurables en tiempo real, sin necesidad de recompilar el firmware. Los valores se persisten en la memoria NVS del ESP32 y sobreviven reinicios.
+
+### Parametros disponibles
+
+#### Reproduccion
+
+| Clave | Descripcion | Default | Unidad |
+|---|---|---|---|
+| `brakeSettleMs` | Tiempo de estabilizacion del freno (soltar/aplicar) | 200 | ms |
+| `seekTimeoutMs` | Timeout de busqueda del disco en el magazine | 30000 | ms |
+| `armTimeoutMs` | Timeout para bajar/subir el brazo | 10000 | ms |
+| `playTimeoutMs` | Timeout maximo de reproduccion por cancion | 180000 | ms |
+| `homingTimeoutMs` | Timeout del brazo regresando a reposo | 10000 | ms |
+| `seekStableTicks` | Lecturas consecutivas estables del encoder para confirmar posicion | 10 | ticks |
+
+#### Modo aleatorio (FREE PLAY)
+
+| Clave | Descripcion | Default | Unidad |
+|---|---|---|---|
+| `freePlayIdleMs` | Tiempo de inactividad antes de activar FREE PLAY | 60000 | ms |
+| `freePlaySongMs` | Duracion maxima por cancion en FREE PLAY | 30000 | ms |
+| `freePlayRestMs` | Descanso entre rafagas de FREE PLAY | 300000 | ms |
+| `freePlayBurstSize` | Canciones por rafaga en FREE PLAY | 5 | canciones |
+
+#### Interfaz (display y teclado)
+
+| Clave | Descripcion | Default | Unidad |
+|---|---|---|---|
+| `feedbackDurationMs` | Duracion del feedback visual (OK/No valido) en pantalla | 1200 | ms |
+| `inputTimeoutMs` | Timeout de entrada de digitos en el teclado | 5000 | ms |
+| `debounceMs` | Tiempo de debounce del teclado fisico | 40 | ms |
+
+### Acceso
+
+Los parametros se pueden leer y modificar de 3 formas:
+
+1. **HTTP REST API** — `GET /config`, `POST /config`, `POST /config/reset` (ver [Endpoints HTTP](#endpoints-http))
+2. **WebSocket** — Comandos `get_config`, `set_config`, `reset_config` (ver [API WebSocket](#api-websocket))
+3. **SPA web** — Seccion "Tiempos" en la pagina de configuracion (`/config`)
+
+### Persistencia
+
+Los valores se almacenan en el namespace `"config"` de NVS (Non-Volatile Storage) del ESP32. Al arrancar, el firmware carga los valores guardados; si no existen (primer arranque o tras borrar NVS), usa los valores por defecto.
+
+### Ejemplo: cambiar timeout de reproduccion a 5 minutos
+
+**HTTP:**
+```bash
+curl -X POST http://rockola.local/config \
+  -H "Content-Type: application/json" \
+  -d '{"playTimeoutMs": 300000}'
+```
+
+**WebSocket:**
+```json
+{"cmd": "set_config", "key": "playTimeoutMs", "value": 300000}
+```
+
+---
+
 ## Uso de recursos
 
 | Recurso | Uso | Disponible |
 |---|---|---|
-| RAM | 15.2% (49.9 KB) | 320 KB |
-| Flash | 73.7% (965 KB) | 1.3 MB |
+| RAM | 15.3% (50.1 KB) | 327 KB |
+| Flash | 77.2% (1,012 KB) | 1,310 KB |
 
 ---
 
@@ -653,6 +935,7 @@ El firmware emite logs estructurados por modulo:
 [WS]        Conexiones y mensajes WebSocket
 [Server]    Servidor web y OTA
 [Display]   Inicializacion del display
+[Config]    Carga y guardado de configuracion de tiempos
 ```
 
 Status periodico cada 10 segundos:

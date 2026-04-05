@@ -18,9 +18,77 @@ interface NetworkEntry {
   open: boolean;
 }
 
+interface TimingConfig {
+  brakeSettleMs: number;
+  seekTimeoutMs: number;
+  armTimeoutMs: number;
+  playTimeoutMs: number;
+  homingTimeoutMs: number;
+  freePlayIdleMs: number;
+  freePlaySongMs: number;
+  freePlayRestMs: number;
+  freePlayBurstSize: number;
+  seekStableTicks: number;
+  feedbackDurationMs: number;
+  inputTimeoutMs: number;
+  debounceMs: number;
+}
+
+type TimingKey = keyof TimingConfig;
+
+interface TimingField {
+  key: TimingKey;
+  label: string;
+  unit: string;
+  description: string;
+}
+
+const TIMING_GROUPS: { title: string; fields: TimingField[] }[] = [
+  {
+    title: 'Reproduccion',
+    fields: [
+      { key: 'brakeSettleMs', label: 'Asentamiento freno', unit: 'ms', description: 'Tiempo de estabilización al soltar o aplicar el freno del magazine.' },
+      { key: 'seekTimeoutMs', label: 'Límite de búsqueda', unit: 'ms', description: 'Tiempo máximo para encontrar el disco en el magazine.' },
+      { key: 'armTimeoutMs', label: 'Límite del brazo', unit: 'ms', description: 'Tiempo máximo para bajar o subir el brazo.' },
+      { key: 'playTimeoutMs', label: 'Límite de reproducción', unit: 'ms', description: 'Duración máxima permitida por canción antes de forzar salida.' },
+      { key: 'homingTimeoutMs', label: 'Límite de homing', unit: 'ms', description: 'Tiempo máximo para que el brazo regrese a reposo.' },
+      { key: 'seekStableTicks', label: 'Confirmación de posición', unit: 'ticks', description: 'Lecturas estables consecutivas del encoder para dar por válida la posición.' },
+    ],
+  },
+  {
+    title: 'Modo aleatorio',
+    fields: [
+      { key: 'freePlayIdleMs', label: 'Espera por inactividad', unit: 'ms', description: 'Tiempo sin actividad antes de activar FREE PLAY.' },
+      { key: 'freePlaySongMs', label: 'Duración por canción', unit: 'ms', description: 'Tiempo máximo por canción mientras FREE PLAY está activo.' },
+      { key: 'freePlayRestMs', label: 'Pausa entre ráfagas', unit: 'ms', description: 'Descanso entre una ráfaga automática y la siguiente.' },
+      { key: 'freePlayBurstSize', label: 'Canciones por ráfaga', unit: 'canciones', description: 'Cantidad de canciones que se reproducen en cada ráfaga automática.' },
+    ],
+  },
+  {
+    title: 'Pantalla y teclado',
+    fields: [
+      { key: 'feedbackDurationMs', label: 'Duración del feedback', unit: 'ms', description: 'Tiempo que se muestran mensajes visuales como OK o no válido.' },
+      { key: 'inputTimeoutMs', label: 'Límite de entrada de dígitos', unit: 'ms', description: 'Tiempo máximo para ingresar los 3 dígitos antes de cancelar la secuencia.' },
+      { key: 'debounceMs', label: 'Debounce del teclado', unit: 'ms', description: 'Filtro para evitar rebotes del teclado físico.' },
+    ],
+  },
+];
+
 // --------------- Helpers ---------------
 
 function getBaseUrl(wsUrl: string): string {
+  if (wsUrl.startsWith('/')) {
+    return window.location.origin;
+  }
+
+  // If served directly from the ESP32, use the current origin
+  // (works in both AP mode at 192.168.4.1 and STA mode at any IP)
+  const host = window.location.hostname;
+  if (host === '192.168.4.1' || host === 'rockola.local' || /^192\.168\.\d+\.\d+$/.test(host)) {
+    return window.location.origin;
+  }
+
+  // Development or external access — derive from WebSocket URL
   try {
     const cleaned = wsUrl.replace(/^ws(s?):\/\//, 'http$1://');
     const url = new URL(cleaned);
@@ -80,6 +148,15 @@ export default function ConfigPage() {
   const [connecting, setConnecting] = useState(false);
   const [connectMsg, setConnectMsg] = useState<string | null>(null);
   const [connectOk, setConnectOk] = useState(false);
+
+  // Timing config
+  const [timingConfig, setTimingConfig] = useState<TimingConfig | null>(null);
+  const [timingDraft, setTimingDraft] = useState<TimingConfig | null>(null);
+  const [timingLoading, setTimingLoading] = useState(false);
+  const [timingSaving, setTimingSaving] = useState(false);
+  const [timingError, setTimingError] = useState<string | null>(null);
+  const [timingSaved, setTimingSaved] = useState(false);
+  const [timingOpen, setTimingOpen] = useState(false);
 
   const baseUrl = getBaseUrl(config.esp32Url);
 
@@ -174,7 +251,8 @@ export default function ConfigPage() {
 
       if (data.ok) {
         setConnectOk(true);
-        setConnectMsg('Credenciales guardadas. El dispositivo se reiniciara...');
+        const ipMsg = data.ip ? ` Nueva IP: ${data.ip}` : '';
+        setConnectMsg(`Conectado!${ipMsg} El dispositivo se reiniciara...`);
         setSelectedNetwork(null);
         setPassword('');
       } else {
@@ -200,6 +278,99 @@ export default function ConfigPage() {
       setConnectMsg('Error al resetear WiFi');
     }
   }, [baseUrl]);
+
+  // --- Timing config ---
+  const fetchTimingConfig = useCallback(async () => {
+    setTimingLoading(true);
+    setTimingError(null);
+    try {
+      const res = await fetch(`${baseUrl}/config`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data: TimingConfig = await res.json();
+      setTimingConfig(data);
+      setTimingDraft(data);
+    } catch (err) {
+      setTimingError(err instanceof Error ? err.message : 'Error al cargar configuracion');
+    } finally {
+      setTimingLoading(false);
+    }
+  }, [baseUrl]);
+
+  useEffect(() => {
+    fetchTimingConfig();
+  }, [fetchTimingConfig]);
+
+  useEffect(() => {
+    if (timingSaved) {
+      const timer = setTimeout(() => setTimingSaved(false), 2000);
+      return () => clearTimeout(timer);
+    }
+  }, [timingSaved]);
+
+  const handleTimingSave = useCallback(async () => {
+    if (!timingDraft || !timingConfig) return;
+
+    // Only send changed keys
+    const changed: Partial<TimingConfig> = {};
+    for (const k of Object.keys(timingDraft) as TimingKey[]) {
+      if (timingDraft[k] !== timingConfig[k]) {
+        changed[k] = timingDraft[k];
+      }
+    }
+    if (Object.keys(changed).length === 0) {
+      setTimingSaved(true);
+      return;
+    }
+
+    setTimingSaving(true);
+    setTimingError(null);
+    try {
+      const res = await fetch(`${baseUrl}/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(changed),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data: TimingConfig = await res.json();
+      setTimingConfig(data);
+      setTimingDraft(data);
+      setTimingSaved(true);
+    } catch (err) {
+      setTimingError(err instanceof Error ? err.message : 'Error al guardar');
+    } finally {
+      setTimingSaving(false);
+    }
+  }, [baseUrl, timingDraft, timingConfig]);
+
+  const handleTimingReset = useCallback(async () => {
+    if (!window.confirm('Se restauraran todos los tiempos a los valores por defecto. Continuar?')) {
+      return;
+    }
+    setTimingSaving(true);
+    setTimingError(null);
+    try {
+      const res = await fetch(`${baseUrl}/config/reset`, { method: 'POST' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data: TimingConfig = await res.json();
+      setTimingConfig(data);
+      setTimingDraft(data);
+      setTimingSaved(true);
+    } catch (err) {
+      setTimingError(err instanceof Error ? err.message : 'Error al restaurar');
+    } finally {
+      setTimingSaving(false);
+    }
+  }, [baseUrl]);
+
+  const updateTimingField = (key: TimingKey, value: string) => {
+    if (!timingDraft) return;
+    const num = parseInt(value, 10);
+    if (isNaN(num) || num < 0) return;
+    setTimingDraft({ ...timingDraft, [key]: num });
+  };
+
+  const timingHasChanges = timingConfig && timingDraft &&
+    (Object.keys(timingDraft) as TimingKey[]).some(k => timingDraft[k] !== timingConfig[k]);
 
   const stateLabel = {
     connected: 'Conectado',
@@ -293,19 +464,29 @@ export default function ConfigPage() {
         {deviceStatus && (
           <div className="text-xs space-y-2">
             <div className="flex justify-between">
-              <span className="text-text-muted">Red WiFi</span>
-              <span className="font-mono text-text-primary">{deviceStatus.ssid}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-text-muted">IP</span>
-              <span className="font-mono text-text-primary">{deviceStatus.ip}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-text-muted">Senal</span>
-              <span className={`font-mono ${signalColor(deviceStatus.rssi)}`}>
-                {signalBars(deviceStatus.rssi)} {deviceStatus.rssi} dBm
+              <span className="text-text-muted">Modo</span>
+              <span className={`font-mono ${deviceStatus.connected ? 'text-status-playing' : 'text-jukebox-amber'}`}>
+                {deviceStatus.connected ? 'Estacion' : 'Punto de acceso'}
               </span>
             </div>
+            {deviceStatus.connected && (
+              <>
+                <div className="flex justify-between">
+                  <span className="text-text-muted">Red WiFi</span>
+                  <span className="font-mono text-text-primary">{deviceStatus.ssid}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-text-muted">IP</span>
+                  <span className="font-mono text-text-primary">{deviceStatus.ip}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-text-muted">Senal</span>
+                  <span className={`font-mono ${signalColor(deviceStatus.rssi)}`}>
+                    {signalBars(deviceStatus.rssi)} {deviceStatus.rssi} dBm
+                  </span>
+                </div>
+              </>
+            )}
             <div className="flex justify-between">
               <span className="text-text-muted">Uptime</span>
               <span className="font-mono text-text-secondary">{formatUptime(deviceStatus.uptime)}</span>
@@ -322,9 +503,92 @@ export default function ConfigPage() {
         )}
       </section>
 
+      {/* --- Timing Config --- */}
+      <section className="w-full max-w-sm bg-surface-panel rounded-[var(--radius-jukebox)] p-4 border border-jukebox-gold-dark/20 space-y-4">
+        <button
+          onClick={() => setTimingOpen(!timingOpen)}
+          className="w-full flex items-center justify-between"
+        >
+          <div className="text-left">
+            <h2 className="text-sm font-semibold text-text-secondary">Parámetros de tiempo</h2>
+            <p className="text-[11px] text-text-muted mt-0.5">Configura timeouts y tiempos persistidos en el ESP32</p>
+          </div>
+          <span className="text-xs text-text-muted">{timingOpen ? '\u25B2' : '\u25BC'}</span>
+        </button>
+
+        {timingOpen && (
+          <>
+            {timingLoading && (
+              <p className="text-xs text-text-muted">Cargando configuracion...</p>
+            )}
+
+            {timingError && (
+              <p className="text-xs text-status-error">{timingError}</p>
+            )}
+
+            {timingDraft && (
+              <div className="space-y-4">
+                {TIMING_GROUPS.map((group) => (
+                  <div key={group.title} className="space-y-2">
+                    <p className="text-xs text-jukebox-gold font-medium">{group.title}</p>
+                    {group.fields.map((field) => (
+                      <div key={field.key} className="rounded-[var(--radius-button)] bg-surface-card/50 border border-jukebox-gold-dark/10 p-2.5 space-y-2">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <label className="text-xs text-text-primary font-medium block">{field.label}</label>
+                            <p className="text-[11px] text-text-muted mt-0.5 leading-relaxed">{field.description}</p>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <input
+                              type="number"
+                              min="0"
+                              value={timingDraft[field.key]}
+                              onChange={(e) => updateTimingField(field.key, e.target.value)}
+                              className="w-20 bg-surface-card border border-jukebox-gold-dark/20 rounded-[var(--radius-button)] px-2 py-1 text-xs font-mono text-text-primary text-right focus:outline-none focus:border-jukebox-gold/50 focus:ring-1 focus:ring-jukebox-gold/30"
+                            />
+                            <span className="text-[10px] text-text-muted w-12">{field.unit}</span>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+
+                <button
+                  onClick={handleTimingSave}
+                  disabled={timingSaving || !timingHasChanges}
+                  className="w-full gold-gradient text-surface-dark font-semibold py-2.5 rounded-[var(--radius-button)] active:scale-95 transition-transform text-sm disabled:opacity-50"
+                >
+                  {timingSaved ? '\u2713 Guardado' : timingSaving ? 'Guardando...' : 'Guardar tiempos'}
+                </button>
+
+                <button
+                  onClick={handleTimingReset}
+                  disabled={timingSaving}
+                  className="w-full bg-surface-elevated border border-status-error/30 text-status-error font-medium py-2 rounded-[var(--radius-button)] active:scale-95 transition-transform text-sm hover:border-status-error/50 disabled:opacity-50"
+                >
+                  Restaurar valores por defecto
+                </button>
+              </div>
+            )}
+
+            {!timingDraft && !timingLoading && !timingError && (
+              <button
+                onClick={fetchTimingConfig}
+                className="w-full bg-surface-elevated border border-jukebox-gold-dark/20 text-text-secondary font-medium py-2 rounded-[var(--radius-button)] active:scale-95 transition-transform text-sm hover:text-text-primary"
+              >
+                Cargar configuracion
+              </button>
+            )}
+          </>
+        )}
+      </section>
+
       {/* --- WiFi Scan & Connect --- */}
       <section className="w-full max-w-sm bg-surface-panel rounded-[var(--radius-jukebox)] p-4 border border-jukebox-gold-dark/20 space-y-4">
-        <h2 className="text-sm font-semibold text-text-secondary">Cambiar red WiFi</h2>
+        <h2 className="text-sm font-semibold text-text-secondary">
+          {deviceStatus?.connected ? 'Cambiar red WiFi' : 'Conectar a red WiFi'}
+        </h2>
 
         <button
           onClick={startScan}
@@ -398,7 +662,8 @@ export default function ConfigPage() {
         )}
       </section>
 
-      {/* --- Reset WiFi --- */}
+      {/* --- Reset WiFi (only in station mode) --- */}
+      {deviceStatus?.connected && (
       <section className="w-full max-w-sm bg-surface-card rounded-[var(--radius-jukebox)] p-4 border border-jukebox-gold-dark/10 space-y-3">
         <h2 className="text-sm font-semibold text-text-secondary">Resetear WiFi</h2>
         <p className="text-xs text-text-muted">
@@ -411,6 +676,7 @@ export default function ConfigPage() {
           Resetear WiFi
         </button>
       </section>
+      )}
 
       {/* --- Firmware Update --- */}
       <section className="w-full max-w-sm bg-surface-card rounded-[var(--radius-jukebox)] p-4 border border-jukebox-gold-dark/10 space-y-3">

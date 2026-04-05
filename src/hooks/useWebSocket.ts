@@ -21,6 +21,15 @@ interface UseWebSocketReturn {
   connect: () => void;
 }
 
+function resolveWebSocketUrl(url: string): string {
+  if (!url) return url;
+  if (url.startsWith('ws://') || url.startsWith('wss://')) return url;
+
+  const path = url.startsWith('/') ? url : `/${url}`;
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${window.location.host}${path}`;
+}
+
 export function useWebSocket({ url, onStatus, onError }: UseWebSocketOptions): UseWebSocketReturn {
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -74,8 +83,10 @@ export function useWebSocket({ url, onStatus, onError }: UseWebSocketOptions): U
       return;
     }
 
+    const resolvedUrl = resolveWebSocketUrl(url);
+
     // Block insecure ws:// from HTTPS pages (browsers throw SecurityError)
-    if (location.protocol === 'https:' && url.startsWith('ws://')) {
+    if (location.protocol === 'https:' && resolvedUrl.startsWith('ws://')) {
       setConnectionState('disconnected');
       setLastError('No se puede conectar a ws:// desde HTTPS. Abre la app desde http:// en tu red local.');
       return;
@@ -84,7 +95,7 @@ export function useWebSocket({ url, onStatus, onError }: UseWebSocketOptions): U
     intentionalCloseRef.current = false;
     setConnectionState('connecting');
 
-    const ws = new WebSocket(url);
+    const ws = new WebSocket(resolvedUrl);
     wsRef.current = ws;
 
     ws.onopen = () => {

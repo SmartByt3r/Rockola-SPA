@@ -6,11 +6,18 @@ import { useWebSocket, type ConnectionState } from '../hooks/useWebSocket';
 import { incrementPlayCount } from '../lib/playStats';
 
 const STORAGE_KEY = 'rockola-config';
+const LEGACY_DEFAULT_WS_URL = 'ws://rockola.local/ws';
 
 function loadConfig(): RockolaConfig {
   try {
     const stored = localStorage.getItem(STORAGE_KEY);
-    if (stored) return JSON.parse(stored) as RockolaConfig;
+    if (stored) {
+      const parsed = JSON.parse(stored) as RockolaConfig;
+      if (parsed.esp32Url === LEGACY_DEFAULT_WS_URL) {
+        return { ...parsed, esp32Url: DEFAULT_CONFIG.esp32Url };
+      }
+      return parsed;
+    }
   } catch {
   }
   return { ...DEFAULT_CONFIG };
