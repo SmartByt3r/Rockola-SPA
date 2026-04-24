@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { LuDownload, LuX } from 'react-icons/lu';
+import { isNativePlatform } from '../lib/platform';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -30,11 +31,13 @@ function isSecureInstallContext(): boolean {
 type HintMode = 'none' | 'ios' | 'manual';
 
 export default function PwaInstallPrompt() {
+  const native = isNativePlatform();
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [hintMode, setHintMode] = useState<HintMode>('none');
   const [visible, setVisible] = useState(false);
 
   useEffect(() => {
+    if (native) return;
     const dismissedAt = Number(localStorage.getItem(DISMISS_KEY) || 0);
     if (dismissedAt && Date.now() - dismissedAt < DISMISS_TTL_MS) return;
 
@@ -61,7 +64,7 @@ export default function PwaInstallPrompt() {
     return () => {
       window.removeEventListener('beforeinstallprompt', handler);
     };
-  }, []);
+  }, [native]);
 
   const handleClose = () => {
     localStorage.setItem(DISMISS_KEY, String(Date.now()));
@@ -79,7 +82,7 @@ export default function PwaInstallPrompt() {
     }
   };
 
-  if (!visible) {
+  if (!visible || native) {
     return null;
   }
 

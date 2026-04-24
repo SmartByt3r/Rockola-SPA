@@ -1,6 +1,7 @@
 import { NavLink, Outlet } from 'react-router';
 import { LuDisc3, LuMusic4, LuNotebookPen, LuSettings2, LuWrench } from 'react-icons/lu';
 import PwaInstallPrompt from './PwaInstallPrompt';
+import BleConnectModal from './BleConnectModal';
 
 const NAV_ITEMS = [
   { to: '/', label: 'Tocando', icon: LuMusic4 },
@@ -18,6 +19,7 @@ export default function RootLayout() {
       </main>
 
       <PwaInstallPrompt />
+      <BleConnectModal />
 
       <nav className="fixed bottom-0 inset-x-0 bg-surface-panel border-t border-jukebox-gold-dark/30 z-50 pb-[env(safe-area-inset-bottom)]">
         <ul className="flex justify-around items-center h-16 max-w-lg mx-auto px-2">

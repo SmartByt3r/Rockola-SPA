@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useRockola } from '../hooks/useRockola';
+import type { TransportType } from '../types';
 
 // --------------- Types ---------------
 
@@ -130,6 +131,7 @@ function signalColor(rssi: number): string {
 export default function ConfigPage() {
   const { config, updateConfig, connectionState, lastError, reconnect } = useRockola();
   const [urlInput, setUrlInput] = useState(config.esp32Url);
+  const [transportInput, setTransportInput] = useState<TransportType>(config.transport);
   const [saved, setSaved] = useState(false);
 
   // Device status
@@ -169,7 +171,7 @@ export default function ConfigPage() {
   }, [saved]);
 
   const handleSave = () => {
-    updateConfig({ ...config, esp32Url: urlInput });
+    updateConfig({ ...config, esp32Url: urlInput, transport: transportInput });
     setSaved(true);
   };
 
@@ -393,21 +395,60 @@ export default function ConfigPage() {
         <p className="text-text-muted text-sm mt-0.5">Conexion con el ESP32</p>
       </header>
 
-      {/* --- WebSocket URL Config --- */}
+      {/* --- Transport Config --- */}
       <section className="w-full max-w-sm bg-surface-panel rounded-[var(--radius-jukebox)] p-4 border border-jukebox-gold-dark/20 space-y-4">
         <div>
-          <label className="text-xs text-text-muted block mb-1">URL WebSocket del ESP32</label>
-          <input
-            type="text"
-            value={urlInput}
-            onChange={(e) => setUrlInput(e.target.value)}
-            placeholder="ws://rockola.local/ws"
-            className="w-full bg-surface-card border border-jukebox-gold-dark/20 rounded-[var(--radius-button)] px-3 py-2.5 text-sm font-mono text-text-primary focus:outline-none focus:border-jukebox-gold/50 focus:ring-1 focus:ring-jukebox-gold/30"
-          />
-          <p className="text-[11px] text-text-muted mt-1">
-            Ej: ws://rockola.local/ws o ws://192.168.1.100/ws
-          </p>
+          <label className="text-xs text-text-muted block mb-2">Transporte</label>
+          <div className="flex gap-2">
+            <button
+              onClick={() => setTransportInput('websocket')}
+              className={`flex-1 py-2 rounded-[var(--radius-button)] text-sm font-medium transition-colors ${
+                transportInput === 'websocket'
+                  ? 'gold-gradient text-surface-dark'
+                  : 'bg-surface-card border border-jukebox-gold-dark/20 text-text-muted'
+              }`}
+            >
+              WebSocket
+            </button>
+            <button
+              onClick={() => setTransportInput('ble')}
+              className={`flex-1 py-2 rounded-[var(--radius-button)] text-sm font-medium transition-colors ${
+                transportInput === 'ble'
+                  ? 'gold-gradient text-surface-dark'
+                  : 'bg-surface-card border border-jukebox-gold-dark/20 text-text-muted'
+              }`}
+            >
+              Bluetooth LE
+            </button>
+          </div>
         </div>
+
+        {transportInput === 'websocket' && (
+          <div>
+            <label className="text-xs text-text-muted block mb-1">URL WebSocket del ESP32</label>
+            <input
+              type="text"
+              value={urlInput}
+              onChange={(e) => setUrlInput(e.target.value)}
+              placeholder="ws://rockola.local/ws"
+              className="w-full bg-surface-card border border-jukebox-gold-dark/20 rounded-[var(--radius-button)] px-3 py-2.5 text-sm font-mono text-text-primary focus:outline-none focus:border-jukebox-gold/50 focus:ring-1 focus:ring-jukebox-gold/30"
+            />
+            <p className="text-[11px] text-text-muted mt-1">
+              Ej: ws://rockola.local/ws o ws://192.168.1.100/ws
+            </p>
+          </div>
+        )}
+
+        {transportInput === 'ble' && (
+          <div className="bg-surface-card/50 border border-jukebox-gold-dark/10 rounded-[var(--radius-button)] p-3">
+            <p className="text-xs text-text-secondary">
+              Bluetooth se conecta al dispositivo <span className="font-mono text-jukebox-gold-light">Rockola</span> automáticamente.
+            </p>
+            <p className="text-[11px] text-text-muted mt-1">
+              Al guardar se abrirá el selector de dispositivos BLE.
+            </p>
+          </div>
+        )}
 
         <button
           onClick={handleSave}
@@ -430,9 +471,11 @@ export default function ConfigPage() {
           <p className="text-xs text-status-error">{lastError}</p>
         )}
         <div className="text-xs text-text-muted space-y-1">
-          <p>Endpoint: <span className="font-mono text-text-secondary">{config.esp32Url}</span></p>
-          <p>Protocolo: WebSocket JSON</p>
-          <p>Frecuencia de estado: 4 Hz (250ms)</p>
+          {config.transport === 'websocket' && (
+            <p>Endpoint: <span className="font-mono text-text-secondary">{config.esp32Url}</span></p>
+          )}
+          <p>Protocolo: {config.transport === 'ble' ? 'BLE GATT (JSON)' : 'WebSocket JSON'}</p>
+          <p>Frecuencia de estado: {config.transport === 'ble' ? '2 Hz (500ms)' : '4 Hz (250ms)'}</p>
         </div>
         {connectionState === 'disconnected' && (
           <button

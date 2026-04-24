@@ -1,3 +1,5 @@
+import type { TransportType } from './transport';
+
 export const FSM_STATES = [
   'HOMING',
   'IDLE',
@@ -85,8 +87,10 @@ export interface SongMetadata {
 
 export interface RockolaConfig {
   esp32Url: string;
+  transport: TransportType;
 }
 
 export const DEFAULT_CONFIG: RockolaConfig = {
   esp32Url: '/ws',
+  transport: 'websocket',
 };

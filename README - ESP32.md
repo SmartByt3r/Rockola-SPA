@@ -1,6 +1,6 @@
 # Rockola - Controlador de Jukebox con ESP32
 
-Firmware completo para controlar una rockola electromecánica usando un ESP32 con framework Arduino y PlatformIO. Incluye portal cautivo WiFi, actualizaciones OTA, teclado numerico, encoder absoluto, display OLED, maquina de estados de reproduccion, y servidor WebSocket para control remoto en tiempo real.
+Firmware completo para controlar una rockola electromecánica usando un ESP32 con framework Arduino y PlatformIO. Incluye portal cautivo WiFi, actualizaciones OTA, teclado numerico, encoder absoluto, display OLED, maquina de estados de reproduccion, y control remoto en tiempo real via WebSocket y Bluetooth Low Energy (BLE).
 
 ---
 
@@ -17,6 +17,8 @@ Firmware completo para controlar una rockola electromecánica usando un ESP32 co
 - **Cola de canciones** — FIFO de hasta 20 canciones, desde teclado fisico o WebSocket
 - **Modo CARGA** — Modo de carga de discos: mueve el magazine a una posicion objetivo (00-99) con freno automatico, accesible desde teclado (999) o WebSocket
 - **WebSocket** — Servidor en `/ws` para encolar canciones y recibir estado en tiempo real
+- **Bluetooth Low Energy (BLE)** — Control remoto via BLE usando NimBLE. Mismo protocolo JSON que WebSocket. Compatible con apps BLE genericas
+- **Arquitectura por capas** — Logica de comandos independiente del transporte (CommandHandler). WebSocket y BLE comparten el mismo procesador de comandos
 - **Interlocks de seguridad** — Motor magazine bloqueado si freno no esta suelto; parada de emergencia
 - **Codigos de error** — Errores especificos por timeout, con reporte via WebSocket y display
 - **Configuracion de tiempos** — Todos los timeouts y parametros temporales son ajustables en tiempo real via HTTP/WebSocket, con persistencia en NVS
@@ -95,6 +97,7 @@ Definidas en `platformio.ini`:
 | ElegantOTA | >= 3.1.7 | Actualizaciones OTA via navegador |
 | U8g2 | >= 2.35.30 | Driver para display OLED SSD1306 |
 | ArduinoJson | >= 7.4.1 | Serializacion/deserializacion JSON |
+| NimBLE-Arduino | >= 2.1.2 | Bluetooth Low Energy (GATT server) |
 
 Librerias del framework (incluidas automaticamente): WiFi, Wire, ESPmDNS, DNSServer, Preferences, LittleFS.
 
@@ -105,6 +108,7 @@ Librerias del framework (incluidas automaticamente): WiFi, Wire, ESPmDNS, DNSSer
 ```
 Rockola/
 ├── platformio.ini              Configuracion de PlatformIO
+├── partitions.csv              Tabla de particiones (2x 1.375MB app OTA + 1.125MB LittleFS)
 ├── README.md                   Este archivo
 ├── data/                       Archivos de la SPA (servidos desde LittleFS)
 │   └── index.html              Pagina principal (placeholder o SPA real)
@@ -113,7 +117,9 @@ Rockola/
 │   ├── WifiManager.h           Gestion de credenciales WiFi (NVS)
 │   ├── CaptivePortal.h         Portal cautivo en modo AP
 │   ├── AppServer.h             Servidor web principal (rutas + OTA + WS)
-│   ├── RockolaWS.h             Servidor WebSocket
+│   ├── RockolaWS.h             Transporte WebSocket
+│   ├── RockolaBLE.h            Transporte BLE (NimBLE)
+│   ├── CommandHandler.h        Procesador de comandos transport-agnostic
 │   ├── Keypad.h                Lectura de teclado via PCF8574
 │   ├── KeypadInput.h           Maquina de estados de entrada de 3 digitos
 │   ├── Encoder.h               Encoder absoluto BCD via PCF8574
@@ -132,6 +138,8 @@ Rockola/
     ├── CaptivePortal.cpp
     ├── AppServer.cpp
     ├── RockolaWS.cpp
+    ├── RockolaBLE.cpp
+    ├── CommandHandler.cpp
     ├── Keypad.cpp
     ├── KeypadInput.cpp
     ├── Encoder.cpp
@@ -155,7 +163,7 @@ El firmware utiliza ambos cores del ESP32 para separar operaciones criticas de t
 |---|---|---|---|---|
 | Core 0 | `taskFSM` | 5 (alta) | EndStops + PlaybackFSM | ~1 kHz |
 | Core 1 | `taskI2C` | 3 (media) | Encoder + KeypadInput + SongQueue | ~200 Hz |
-| Core 1 | `loop()` | 1 (baja) | WiFi, WebSocket, OTA, Display, Serial | ~100 Hz |
+| Core 1 | `loop()` | 1 (baja) | WiFi, WebSocket, BLE, OTA, Display, Serial | ~100 Hz |
 
 ### Comunicacion entre cores
 
@@ -381,6 +389,41 @@ Las claves no reconocidas se ignoran silenciosamente. Los valores deben ser nume
 Restaura todos los parametros de tiempo a sus valores de fabrica y persiste en NVS.
 
 **Respuesta**: La configuracion completa con los valores por defecto (mismo formato que `GET /config`).
+
+---
+
+## Arquitectura por capas (Transport Layer)
+
+El firmware separa la logica de comandos del transporte de red. Todos los comandos (`enqueue`, `status`, `skip`, `stop`, etc.) pasan por `CommandHandler`, que es independiente del transporte. WebSocket y BLE son capas de transporte que delegan al mismo procesador de comandos.
+
+```mermaid
+graph TD
+    WS["RockolaWS<br/>(WebSocket)"] --> CMD["CommandHandler<br/>Logica de comandos"]
+    BLE["RockolaBLE<br/>(Bluetooth LE)"] --> CMD
+    HTTP["AppServer<br/>(HTTP REST)"] --> CFG[RockolaConfig]
+    CMD --> Q[SongQueue]
+    CMD --> FSM[PlaybackFSM]
+    CMD --> ENC[Encoder]
+    CMD --> CFG
+```
+
+### CommandHandler
+
+Recibe un buffer JSON crudo y retorna un `Result`:
+
+```cpp
+struct Result {
+    String response;     // JSON de respuesta para el cliente solicitante
+    bool   broadcast;    // true si los transportes deben emitir el nuevo estado
+    bool   restart;      // true si el ESP debe reiniciarse tras responder
+};
+```
+
+Ambos transportes (WebSocket y BLE) usan exactamente la misma interfaz:
+1. Reciben datos del cliente
+2. Llaman `cmd.execute(data, len)`
+3. Envian `result.response` al cliente
+4. Si `result.broadcast`, emiten estado a todos los clientes suscritos
 
 ---
 
@@ -675,6 +718,88 @@ wscat -c ws://rockola.local/ws
 
 ---
 
+## API BLE (Bluetooth Low Energy)
+
+El firmware expone un servidor BLE GATT que permite controlar la rockola desde cualquier app BLE generica (nRF Connect, LightBlue, etc.) o desde una app propia. El protocolo es **identico al WebSocket** — los mismos comandos JSON funcionan en ambos transportes.
+
+### Conexion
+
+| Parametro | Valor |
+|---|---|
+| Nombre del dispositivo | `Rockola` |
+| Potencia de transmision | +6 dBm |
+| Max clientes simultaneos | 3 |
+| MTU | Negociado automaticamente por NimBLE (hasta 512 bytes) |
+
+El dispositivo anuncia continuamente mientras tenga capacidad para mas conexiones. Al alcanzar 3 clientes, deja de anunciar hasta que uno se desconecte.
+
+### Servicio GATT
+
+**Service UUID**: `6b726f01-7262-4c61-a265-6e7669617200`
+
+| Caracteristica | UUID | Propiedades | Descripcion |
+|---|---|---|---|
+| Command | `6b726f02-7262-4c61-a265-6e7669617200` | Write | El cliente escribe comandos JSON aqui |
+| Response | `6b726f03-7262-4c61-a265-6e7669617200` | Read, Notify | Respuesta al ultimo comando |
+| State | `6b726f04-7262-4c61-a265-6e7669617200` | Read, Notify | Estado periodico de la rockola |
+
+### Protocolo
+
+Los comandos y respuestas usan **exactamente el mismo formato JSON** que la [API WebSocket](#api-websocket). Todos los comandos documentados en esa seccion funcionan identicamente via BLE.
+
+**Ejemplo — encolar disco 42:**
+```
+Escribir en Command: {"cmd":"enqueue","disk":42}
+Notificacion en Response: (broadcast de estado actualizado)
+```
+
+**Ejemplo — solicitar estado:**
+```
+Escribir en Command: {"cmd":"status"}
+Notificacion en Response: {"state":"IDLE","disk":-1,"encoder":42,...}
+```
+
+### Flujo de uso
+
+1. **Escanear** — Buscar el dispositivo BLE llamado `Rockola`
+2. **Conectar** — Establecer conexion GATT
+3. **Suscribirse** — Activar notificaciones en **State** (y opcionalmente **Response**)
+   - Al suscribirse a State, se recibe el estado actual inmediatamente
+4. **Enviar comandos** — Escribir JSON en la caracteristica **Command**
+   - La respuesta llega como notificacion en **Response**
+   - Si el comando cambia el estado, todos los clientes suscritos a **State** reciben actualizacion
+5. **Recibir estado** — Las notificaciones de **State** se emiten a 2 Hz maximo (cada 500ms), con debounce de 100ms en cambios rapidos de estado
+
+### Notificaciones de estado
+
+| Condicion | Comportamiento |
+|---|---|
+| Sin clientes conectados | No se generan notificaciones (ahorro de CPU) |
+| Clientes conectados, sin cambios | Notificacion cada 500ms |
+| Cambio de estado FSM | Notificacion inmediata (debounce 100ms) |
+| Comando que cambia estado | Notificacion inmediata a todos los suscritos |
+
+### Coexistencia WiFi + BLE
+
+El ESP32 soporta WiFi y BLE simultaneamente. NimBLE usa el controlador Bluetooth nativo del ESP32 con time-division automatica. En la practica:
+
+- **WebSocket y BLE funcionan en paralelo** sin interferencia
+- El mismo `CommandHandler` procesa comandos de ambos transportes
+- Un comando enviado por BLE dispara broadcast de estado tanto por BLE como por WebSocket (y viceversa)
+- La latencia de BLE puede aumentar ligeramente bajo trafico WiFi intenso, pero es imperceptible para uso interactivo
+
+### Ejemplo con nRF Connect (Android/iOS)
+
+1. Abrir nRF Connect → Scanner → buscar "Rockola"
+2. Conectar al dispositivo
+3. Expandir el servicio `6b726f01-...`
+4. En la caracteristica **State** (`6b726f04-...`), tocar el icono de suscripcion (flecha abajo)
+5. En la caracteristica **Command** (`6b726f02-...`), tocar el icono de escritura (flecha arriba)
+6. Escribir como UTF-8: `{"cmd":"status"}` → Enviar
+7. La respuesta aparece como notificacion en **Response** (`6b726f03-...`)
+
+---
+
 ## Maquina de estados (FSM)
 
 La reproduccion sigue un ciclo mecanico completo controlado por la FSM:
@@ -917,8 +1042,11 @@ curl -X POST http://rockola.local/config \
 
 | Recurso | Uso | Disponible |
 |---|---|---|
-| RAM | 15.3% (50.1 KB) | 327 KB |
-| Flash | 77.2% (1,012 KB) | 1,310 KB |
+| RAM | 18.2% (59.8 KB) | 327 KB |
+| Flash | 60.4% (1,267 KB) | 2,097 KB |
+| LittleFS | ~960 KB | 1,152 KB |
+
+> **Nota**: El proyecto usa una tabla de particiones personalizada (`partitions.csv`) con dos particiones app de 1.375 MB cada una (OTA dual seguro) y 1.125 MB para LittleFS.
 
 ---
 
@@ -933,6 +1061,7 @@ El firmware emite logs estructurados por modulo:
 [Actuators] Cambios en solenoides y TRIACs
 [EndStops]  Estado de fines de carrera
 [WS]        Conexiones y mensajes WebSocket
+[BLE]       Conexiones y comandos Bluetooth LE
 [Server]    Servidor web y OTA
 [Display]   Inicializacion del display
 [Config]    Carga y guardado de configuracion de tiempos
@@ -941,7 +1070,7 @@ El firmware emite logs estructurados por modulo:
 Status periodico cada 10 segundos:
 
 ```
-[Status] FSM=IDLE  Disk=-1  Queue=0  Enc=42  WS=0  Free=N  Load=N  Heap=245000
+[Status] FSM=IDLE  Disk=-1  Queue=0  Enc=42  WS=0  BLE=0  Free=N  Load=N  Heap=245000
 ```
 
 Para monitorear:

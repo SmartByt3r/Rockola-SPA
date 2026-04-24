@@ -1,6 +1,7 @@
 import { useEffect, useRef, useCallback, useState } from 'react';
 import type { RockolaStatus, WsCommand, WsMessage } from '../types';
 import { isWsError } from '../types';
+import { isNativePlatform } from '../lib/platform';
 
 export type ConnectionState = 'disconnected' | 'connecting' | 'connected';
 
@@ -21,9 +22,12 @@ interface UseWebSocketReturn {
   connect: () => void;
 }
 
-function resolveWebSocketUrl(url: string): string {
-  if (!url) return url;
+function resolveWebSocketUrl(url: string): string | null {
+  if (!url) return null;
   if (url.startsWith('ws://') || url.startsWith('wss://')) return url;
+
+  const isRelative = url.startsWith('/') || !url.includes('://');
+  if (isRelative && isNativePlatform()) return null;
 
   const path = url.startsWith('/') ? url : `/${url}`;
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -85,7 +89,12 @@ export function useWebSocket({ url, onStatus, onError }: UseWebSocketOptions): U
 
     const resolvedUrl = resolveWebSocketUrl(url);
 
-    // Block insecure ws:// from HTTPS pages (browsers throw SecurityError)
+    if (!resolvedUrl) {
+      setConnectionState('disconnected');
+      setLastError('En la app nativa, configura la IP del ESP32 (ej. ws://192.168.1.100/ws).');
+      return;
+    }
+
     if (location.protocol === 'https:' && resolvedUrl.startsWith('ws://')) {
       setConnectionState('disconnected');
       setLastError('No se puede conectar a ws:// desde HTTPS. Abre la app desde http:// en tu red local.');

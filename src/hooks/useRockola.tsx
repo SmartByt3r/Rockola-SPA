@@ -2,25 +2,33 @@ import { createContext, useContext, useState, useCallback, useMemo } from 'react
 import type { ReactNode } from 'react';
 import type { RockolaStatus, WsCommand, RockolaConfig } from '../types';
 import { DEFAULT_CONFIG } from '../types';
-import { useWebSocket, type ConnectionState } from '../hooks/useWebSocket';
+import { useTransport, type ConnectionState } from '../hooks/useTransport';
 import { incrementPlayCount } from '../lib/playStats';
+import { isNativePlatform } from '../lib/platform';
 
 const STORAGE_KEY = 'rockola-config';
-const LEGACY_DEFAULT_WS_URL = 'ws://rockola.local/ws';
+
+function getDefaultConfig(): RockolaConfig {
+  if (isNativePlatform()) {
+    return { ...DEFAULT_CONFIG, transport: 'ble' };
+  }
+  return { ...DEFAULT_CONFIG };
+}
 
 function loadConfig(): RockolaConfig {
+  const defaults = getDefaultConfig();
   try {
     const stored = localStorage.getItem(STORAGE_KEY);
     if (stored) {
-      const parsed = JSON.parse(stored) as RockolaConfig;
-      if (parsed.esp32Url === LEGACY_DEFAULT_WS_URL) {
-        return { ...parsed, esp32Url: DEFAULT_CONFIG.esp32Url };
-      }
-      return parsed;
+      const parsed = JSON.parse(stored) as Partial<RockolaConfig>;
+      return {
+        esp32Url: parsed.esp32Url ?? defaults.esp32Url,
+        transport: parsed.transport ?? defaults.transport,
+      };
     }
   } catch {
   }
-  return { ...DEFAULT_CONFIG };
+  return defaults;
 }
 
 function persistConfig(config: RockolaConfig) {
@@ -42,6 +50,8 @@ interface RockolaContextValue {
   loadAdvance: (target: number) => void;
   requestStatus: () => void;
   reconnect: () => void;
+  scan: () => void;
+  forget: () => void;
 }
 
 const RockolaContext = createContext<RockolaContextValue | null>(null);
@@ -54,7 +64,8 @@ export function RockolaProvider({ children }: { children: ReactNode }) {
     persistConfig(newConfig);
   }, []);
 
-  const { connectionState, lastStatus, lastError, send, connect } = useWebSocket({
+  const { connectionState, lastStatus, lastError, send, connect, scan, forget } = useTransport({
+    type: config.transport,
     url: config.esp32Url,
   });
 
@@ -104,7 +115,9 @@ export function RockolaProvider({ children }: { children: ReactNode }) {
     loadAdvance,
     requestStatus,
     reconnect: connect,
-  }), [config, updateConfig, lastStatus, connectionState, lastError, send, enqueue, skip, stop, emergencyStop, toggleLoadMode, loadAdvance, requestStatus, connect]);
+    scan,
+    forget,
+  }), [config, updateConfig, lastStatus, connectionState, lastError, send, enqueue, skip, stop, emergencyStop, toggleLoadMode, loadAdvance, requestStatus, connect, scan, forget]);
 
   return (
     <RockolaContext.Provider value={value}>
